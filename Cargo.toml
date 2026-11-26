@@ -1,0 +1,34 @@
+[package]
+name = "observee"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Eyes and hands for AI agents on any computer: an MCP server that lets Claude Code see and use the screen."
+license = "MIT"
+repository = "https://github.com/gettermary/observee"
+readme = "README.md"
+keywords = ["mcp", "automation", "accessibility", "screenshot", "agent"]
+categories = ["command-line-utilities", "accessibility"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+unicode-normalization = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-vision = "0.3"
+objc2-core-foundation = "0.3"
+
+# Image decoding and resizing are far too slow unoptimized, even while developing.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
