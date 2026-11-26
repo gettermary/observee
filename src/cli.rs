@@ -32,6 +32,8 @@ pub fn main(arguments: Vec<String>) -> i32 {
             0
         }
         "doctor" => doctor(),
+        // Not in the usage: observee starts it itself to draw the activity sign.
+        "overlay" => platform::run_overlay(),
         tool => call(tool, &arguments[1..]),
     }
 }

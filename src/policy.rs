@@ -31,11 +31,29 @@ pub struct Policy {
     pub blocked_apps: Vec<String>,
     /// Write every action to `actions.jsonl` in the log folder.
     pub audit_log: bool,
+    /// Act in apps without bringing them forward or moving the user's pointer, so the user can
+    /// keep working. A call with `foreground: true` still uses the real mouse and keyboard.
+    pub background: bool,
+    /// Outline the window observee is working in.
+    pub show_activity: bool,
+    /// Apps that take clicks only while in front (names or bundle IDs). Each click, scroll or drag
+    /// brings them forward for a moment and then puts the user's app back. Keys still go to them
+    /// in the background.
+    pub front_apps: Vec<String>,
 }
+
+/// iPhone Mirroring ignores clicks on its window unless it's the front app; keys reach it anyway.
+pub const DEFAULT_FRONT_APPS: &[&str] = &["iPhone Mirroring", "com.apple.ScreenContinuity"];
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { blocked_apps: DEFAULT_BLOCKED_APPS.iter().map(|app| app.to_string()).collect(), audit_log: true }
+        Self {
+            blocked_apps: DEFAULT_BLOCKED_APPS.iter().map(|app| app.to_string()).collect(),
+            audit_log: true,
+            background: true,
+            show_activity: true,
+            front_apps: DEFAULT_FRONT_APPS.iter().map(|app| app.to_string()).collect(),
+        }
     }
 }
 
@@ -67,12 +85,18 @@ impl Policy {
         struct File {
             blocked_apps: Option<Vec<String>>,
             audit_log: Option<bool>,
+            background: Option<bool>,
+            show_activity: Option<bool>,
+            front_apps: Option<Vec<String>>,
         }
         let file: File = serde_json::from_str(&strip_comments(text))?;
         let defaults = Policy::default();
         Ok(Policy {
             blocked_apps: file.blocked_apps.unwrap_or(defaults.blocked_apps),
-            audit_log: file.audit_log.unwrap_or(true),
+            audit_log: file.audit_log.unwrap_or(defaults.audit_log),
+            background: file.background.unwrap_or(defaults.background),
+            show_activity: file.show_activity.unwrap_or(defaults.show_activity),
+            front_apps: file.front_apps.unwrap_or(defaults.front_apps),
         })
     }
 
@@ -85,6 +109,7 @@ impl Policy {
             std::fs::create_dir_all(parent)?;
         }
         let apps = DEFAULT_BLOCKED_APPS.iter().map(|app| format!("\"{app}\"")).collect::<Vec<_>>().join(", ");
+        let front = DEFAULT_FRONT_APPS.iter().map(|app| format!("\"{app}\"")).collect::<Vec<_>>().join(", ");
         let log = AuditLog::file();
         std::fs::write(
             file,
@@ -95,7 +120,15 @@ impl Policy {
                  // Use the app's name as the OS shows it, or its bundle or package ID.\n  \
                  \"blockedApps\": [{apps}],\n\n  \
                  // Log every action to {}. Typed text is logged as a length only.\n  \
-                 \"auditLog\": true\n\
+                 \"auditLog\": true,\n\n  \
+                 // Work in apps without bringing them forward or moving your mouse, so you can keep\n  \
+                 // using the computer. false: always use the real mouse and keyboard.\n  \
+                 \"background\": true,\n\n  \
+                 // Outline the window observee is working in, with a small label.\n  \
+                 \"showActivity\": true,\n\n  \
+                 // Apps that take clicks only in front. observee brings them forward for a moment for\n  \
+                 // each click, holds your typing meanwhile, then puts your app back.\n  \
+                 \"frontApps\": [{front}]\n\
                  }}\n",
                 log.display()
             ),
@@ -111,12 +144,12 @@ impl Policy {
 
     /// Checks the window-owner name, the app's own name and its bundle ID.
     pub fn is_blocked_app<P: Platform>(&self, platform: &P, pid: i32, name: &str) -> bool {
-        let (app_name, bundle_id) = platform.app_identity(pid);
-        let mut names = vec![name];
-        if let Some(app_name) = app_name.as_deref() {
-            names.push(app_name);
-        }
-        self.is_blocked(&names, bundle_id.as_deref())
+        matches_app(&self.blocked_apps, platform, pid, name)
+    }
+
+    /// Whether the app takes input only in front, so actions bring it forward for a moment.
+    pub fn is_front_app<P: Platform>(&self, platform: &P, pid: i32, name: &str) -> bool {
+        matches_app(&self.front_apps, platform, pid, name)
     }
 
     pub fn check<P: Platform>(&self, platform: &P, app: Option<&AppRef>) -> Result<()> {
@@ -140,6 +173,16 @@ impl Policy {
     pub fn blocked_windows<P: Platform>(&self, platform: &P) -> Vec<WindowInfo> {
         platform.windows().into_iter().filter(|window| self.is_blocked_app(platform, window.pid, &window.app)).collect()
     }
+}
+
+/// Whether a list of app names and bundle IDs names this app, ignoring case.
+fn matches_app<P: Platform>(list: &[String], platform: &P, pid: i32, name: &str) -> bool {
+    let (app_name, bundle_id) = platform.app_identity(pid);
+    list.iter().any(|entry| {
+        entry.eq_ignore_ascii_case(name)
+            || app_name.as_deref().is_some_and(|app_name| entry.eq_ignore_ascii_case(app_name))
+            || bundle_id.as_deref().is_some_and(|id| entry.eq_ignore_ascii_case(id))
+    })
 }
 
 /// Removes `//` and `/* */` comments outside strings, and commas before `}` or `]`.
@@ -243,7 +286,7 @@ mod tests {
     #[test]
     fn blocks_by_name_or_bundle_id_ignoring_case() {
         let policy =
-            Policy { blocked_apps: vec!["1password".into(), "com.apple.keychainaccess".into()], audit_log: true };
+            Policy { blocked_apps: vec!["1password".into(), "com.apple.keychainaccess".into()], ..Policy::default() };
         assert!(policy.is_blocked(&["1Password"], Some("com.1password.1password")));
         assert!(policy.is_blocked(&["Keychain Access"], Some("com.apple.keychainaccess")));
         assert!(!policy.is_blocked(&["Safari"], Some("com.apple.Safari")));
@@ -252,10 +295,12 @@ mod tests {
 
     #[test]
     fn parses_config_with_comments_and_trailing_commas() {
-        let policy =
-            Policy::parse("// comment\n{ \"blockedApps\": [\"Slack\",], /* inline */ \"auditLog\": false, }").unwrap();
+        let policy = Policy::parse(
+            "// comment\n{ \"blockedApps\": [\"Slack\",], /* inline */ \"auditLog\": false, \"background\": false, }",
+        )
+        .unwrap();
         assert_eq!(policy.blocked_apps, vec!["Slack"]);
-        assert!(!policy.audit_log);
+        assert!(!policy.audit_log && !policy.background && policy.show_activity);
     }
 
     #[test]

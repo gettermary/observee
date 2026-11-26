@@ -130,6 +130,147 @@ pub fn set_bool(element: &AXUIElement, attribute: &str, value: bool) -> bool {
     }
 }
 
+pub fn set_string(element: &AXUIElement, attribute: &str, value: &str) -> bool {
+    let name = CFString::new(attribute);
+    let value = CFString::new(value);
+    unsafe {
+        AXUIElementSetAttributeValue(element.as_concrete_TypeRef(), name.as_concrete_TypeRef(), value.as_CFTypeRef())
+            == AX_SUCCESS
+    }
+}
+
+/// The selected text range, in UTF-16 units.
+pub fn selection(element: &AXUIElement) -> Option<(usize, usize)> {
+    let mut range = CFRange::default();
+    let value = copy(element, "AXSelectedTextRange")?;
+    ax_value(&value, AX_VALUE_CFRANGE, &mut range as *mut CFRange as *mut _)
+        .then(|| (range.location.max(0) as usize, range.length.max(0) as usize))
+}
+
+pub fn select(element: &AXUIElement, start: usize, length: usize) -> bool {
+    let range = CFRange { location: start as isize, length: length as isize };
+    let value = unsafe { AXValueCreate(AX_VALUE_CFRANGE, &range as *const CFRange as *const _) };
+    if value.is_null() {
+        return false;
+    }
+    let value = unsafe { CFType::wrap_under_create_rule(value as CFTypeRef) };
+    let name = CFString::from_static_string("AXSelectedTextRange");
+    unsafe {
+        AXUIElementSetAttributeValue(element.as_concrete_TypeRef(), name.as_concrete_TypeRef(), value.as_CFTypeRef())
+            == AX_SUCCESS
+    }
+}
+
+pub fn string(element: &AXUIElement, attribute: &str) -> Option<String> {
+    copy(element, attribute).as_ref().and_then(as_string)
+}
+
+pub fn is_secure(element: &AXUIElement) -> bool {
+    string(element, "AXRole").as_deref() == Some("AXSecureTextField")
+        || string(element, "AXSubrole").as_deref() == Some("AXSecureTextField")
+}
+
+/// Performs an action the element offers. False when it doesn't offer it or the app refused.
+pub fn perform_if_offered(element: &AXUIElement, action: &str) -> bool {
+    if !actions(element).iter().any(|offered| offered == action) {
+        return false;
+    }
+    let result = perform(element, action);
+    result == AX_SUCCESS || result == AX_CANNOT_COMPLETE
+}
+
+/// The app's own element at a point. Unlike the system-wide lookup, another app's window on top
+/// doesn't get in the way.
+pub fn element_at_in_app(pid: i32, point: Point) -> Option<AXUIElement> {
+    let app = application(pid);
+    let mut found: AXUIElementRef = ptr::null();
+    let error = unsafe {
+        AXUIElementCopyElementAtPosition(app.as_concrete_TypeRef(), point.x as f32, point.y as f32, &mut found)
+    };
+    (error == AX_SUCCESS && !found.is_null()).then(|| unsafe { AXUIElement::wrap_under_create_rule(found) })
+}
+
+/// What a menu shortcut is: the key as its menu would show it, and which modifiers it needs.
+pub struct Shortcut {
+    /// Lowercase character, e.g. "a", or a function-key character for arrows and F-keys.
+    pub character: Option<String>,
+    pub key_code: Option<u16>,
+    pub command: bool,
+    pub shift: bool,
+    pub option: bool,
+    pub control: bool,
+}
+
+/// The app's enabled menu item for a shortcut, pressed, and its path like "Edit → Select All".
+/// The Apple menu is skipped: its shortcuts (log out, lock the screen, force quit) are the
+/// system's, not the app's.
+pub fn press_menu_shortcut(pid: i32, shortcut: &Shortcut) -> Option<String> {
+    let bar = element(&application(pid), "AXMenuBar")?;
+    let menus = elements(&bar, "AXChildren");
+    let mut visited = 0;
+    for menu in menus.iter().skip(1) {
+        let title = string(menu, "AXTitle").unwrap_or_default();
+        if let Some((item, path)) = find_menu_item(menu, shortcut, &mut visited, 0) {
+            let path = std::iter::once(title).chain(path).filter(|part| !part.is_empty()).collect::<Vec<_>>();
+            return perform_if_offered(&item, "AXPress").then(|| path.join(" → "));
+        }
+    }
+    None
+}
+
+fn find_menu_item(
+    element: &AXUIElement,
+    shortcut: &Shortcut,
+    visited: &mut usize,
+    depth: usize,
+) -> Option<(AXUIElement, Vec<String>)> {
+    // Some apps have menus of thousands of items (history, bookmarks); shortcuts sit near the top.
+    if depth > 4 || *visited > 4000 {
+        return None;
+    }
+    for child in elements(element, "AXChildren") {
+        *visited += 1;
+        let role = string(&child, "AXRole");
+        if role.as_deref() == Some("AXMenuItem") && matches_shortcut(&child, shortcut) {
+            if boolean(&child, "AXEnabled") == Some(true) {
+                return Some((child.clone(), vec![string(&child, "AXTitle").unwrap_or_default()]));
+            }
+            continue;
+        }
+        if let Some((item, mut path)) = find_menu_item(&child, shortcut, visited, depth + 1) {
+            if role.as_deref() == Some("AXMenuItem") {
+                path.insert(0, string(&child, "AXTitle").unwrap_or_default());
+            }
+            return Some((item, path));
+        }
+    }
+    None
+}
+
+fn matches_shortcut(item: &AXUIElement, shortcut: &Shortcut) -> bool {
+    let raw = string(item, "AXMenuItemCmdChar").unwrap_or_default();
+    let key_code = copy(item, "AXMenuItemCmdVirtualKey").as_ref().and_then(as_number).map(|code| code as u16);
+    let key_matches = if !raw.is_empty() {
+        shortcut.character.as_deref() == Some(raw.to_lowercase().as_str())
+    } else {
+        key_code.is_some() && shortcut.key_code == key_code
+    };
+    if !key_matches {
+        return false;
+    }
+    // kAXMenuItemModifier*: shift 1, option 2, control 4, and 8 for "no ⌘".
+    let Some(modifiers) = copy(item, "AXMenuItemCmdModifiers").as_ref().and_then(as_number).map(|value| value as u32)
+    else {
+        return false;
+    };
+    // An uppercase key, like "T" in ⇧⌘T, means Shift.
+    let shift = modifiers & 1 != 0 || raw.chars().any(char::is_uppercase);
+    (modifiers & 8 == 0) == shortcut.command
+        && shift == shortcut.shift
+        && (modifiers & 2 != 0) == shortcut.option
+        && (modifiers & 4 != 0) == shortcut.control
+}
+
 pub fn pid(element: &AXUIElement) -> Option<i32> {
     let mut pid = 0;
     (unsafe { AXUIElementGetPid(element.as_concrete_TypeRef(), &mut pid) } == AX_SUCCESS).then_some(pid)
@@ -254,7 +395,7 @@ pub fn as_string(value: &CFType) -> Option<String> {
     as_number(value).map(number)
 }
 
-fn as_number(value: &CFType) -> Option<f64> {
+pub fn as_number(value: &CFType) -> Option<f64> {
     if let Some(number) = value.downcast::<CFNumber>() {
         return number.to_f64();
     }

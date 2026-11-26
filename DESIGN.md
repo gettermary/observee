@@ -17,6 +17,9 @@ with no runtime to install, and it will be open source (MIT).
   what to do next.
 - **Check, not just act:** `wait_for`, `find_text` and screenshots let the agent confirm its change
   worked.
+- **Out of the user's way:** actions reach the target app in the background, without bringing it
+  forward or moving the pointer, so the user keeps using the computer while the agent works. An
+  outline shows where the agent is working.
 - **Safe by default:** read-only mode, blocked apps, never typing into the agent's own terminal, and
   an action log.
 - **Easy to set up:** one command to install, and `observee doctor` explains anything missing.
@@ -83,6 +86,7 @@ Claude Code ──stdio, JSON-RPC (MCP)──►  observee mcp [--device …] [-
 | Capture | a screen rectangle or one window → RGBA image plus the area it covers |
 | UI tree | the focused window of an app; for an element: role, name, value, frame, state, children; press, focus, element at a point |
 | Input | move, click (button, count), drag, scroll, type text, press a key combo |
+| Background input | the same, sent to one app or window only; insert text and act through the accessibility API; press a shortcut's menu item; show the activity sign |
 | Apps | activate, open an app or URL |
 | OCR | image → lines of text with word boxes |
 
@@ -102,6 +106,7 @@ switches to a phone. A remote machine needs no special support: Claude Code runs
 | Window list | CGWindowList | EWMH `_NET_CLIENT_LIST` | Only through compositor IPC (sway, Hyprland, KWin); otherwise none | EnumWindows | one "window": the screen |
 | UI tree | AXUIElement | AT-SPI over D-Bus | AT-SPI (window-relative positions) | UI Automation | `uiautomator dump` |
 | Input | CGEvent | XTest | RemoteDesktop portal (asks once), or uinput | SendInput | `input tap/text/keyevent` |
+| Background input | CGEvent to one process, AX actions and values | AT-SPI actions and text, XSendEvent | AT-SPI only | UI Automation patterns, window messages | already background (no shared pointer) |
 | OCR | Vision | Tesseract if installed | Tesseract | Windows.Media.Ocr | through the host's OCR |
 | Permissions | Screen Recording, Accessibility | none | portal dialogs | none (UIPI: can't drive elevated apps) | USB debugging |
 
@@ -167,6 +172,62 @@ Focused: [e7] TextField "Search or enter website name"
   gets clicked; several give a numbered list, and the agent passes `index`. A guess never clicks.
 - **Feedback:** every result names what was hit, e.g. `Pressed [e2] Button "Save"`.
 
+### 6.4 Background input
+
+By default nothing an action does takes the user's pointer, keyboard or front app. Measured on
+macOS 26 with a native test app and Safari, each in the background behind a full-screen app:
+
+| Way in | Native (AppKit) | Web page (WebKit) | Brings the app forward? |
+|---|---|---|---|
+| AXPress on a button, link, checkbox, or a box with a click handler | works | works | no |
+| AXFocused on a text field | works | works | **yes, for web pages**: never used there |
+| AXMain on a window | | | **yes**: never used |
+| AXSelectedText (insert at the caret) | works, apps get change notifications | accepted but ignored | no |
+| AXValue (set the whole value) | works | works, the page gets `input` events | no |
+| AXShowMenu, AXScrollToVisible, AXConfirm | work | work | no |
+| Menu item AXPress | the item runs, but text actions like Select All don't reach the focused field | works | no |
+| AXSelectedTextRange (select) | works | works | no |
+| Keys posted to the app's process (`CGEventPostToPid`) | reach the focused element of the app's key window, whatever window they name | same | no |
+| ⌘ shortcuts posted to the process | menus ignore them unless the app is in front | same | no |
+| Mouse and scroll events posted to the process | work once they carry the window (event field 51) and the point inside it (`CGEventSetWindowLocation`) | ignored: a background web view refuses the first click | no |
+
+So:
+
+- **Clicks:** AXPress for pressable things (on web pages, the nearest container with a click
+  handler); AXShowMenu for right clicks; AXFocused for native text fields. Anything else in a
+  native app gets mouse events aimed at its window. A web page's field or an unpressable spot says
+  so, and the agent can pass `foreground: true`.
+- **Typing:** keys go to the app only when the target is focused in the app's focused window,
+  because that's the only place they land. Otherwise the text is inserted at the caret
+  (AXSelectedText), or appended by setting the value. The value is read back to check, and a final
+  `\n` in a single-line field becomes AXConfirm.
+- **Shortcuts:** ⌘A, ⌘C, ⌘X and ⌘V in a focused text field go through Accessibility (select the
+  whole range, copy the selected text, insert), each checked afterwards. Other shortcuts press the
+  enabled menu item with that shortcut (skipping the Apple menu, whose shortcuts log out or lock
+  the screen). Other keys go to the process.
+- **Scrolling:** scroll events aimed at the window; on web pages, AXScrollToVisible on an element
+  about the requested distance past the edge.
+- **Spaces:** a window on another Space (for example behind a full-screen app) is invisible to
+  Accessibility, so it can't be read. `read_ui` and `open` say so instead of "no window".
+- **The front app:** the Process Manager's `GetFrontProcess`, which is never stale. Accessibility's
+  focused application isn't used first, so it can't misreport the app that just got keys.
+
+**A moment in front:** when an app takes input only in front (iPhone Mirroring reads no
+background events; a background web view refuses the first click), observee activates it, sends
+the events to its window by process as above, waits for them to be handled, and reactivates the
+user's app. The pointer never moves. For that moment an event tap at the head of the session holds
+keys from the real keyboard (source state 1, so observee's own events pass) and posts them again
+once the user's app is back in front. The tap ends by itself after 3 seconds, so a stuck observee
+can't keep the keyboard. Used for clicks, scrolls and drags in apps in `frontApps` (iPhone Mirroring by default, whose keys
+reach it in the background), web fields,
+unpressable web spots, web drags and scrolls that didn't work, and any action with
+`bring_forward: true`.
+
+**The sign:** a separate `observee overlay` process (a window needs an event loop) draws a
+click-through outline and label around the window being acted in, above every Space, and fades it
+2.5 s after the last action. The MCP server hides it before every capture and waits for it to be
+gone, so it's never in screenshots or OCR.
+
 ## 7. Built for the agent
 
 - **Descriptions:** tool descriptions say when to use each tool and which coordinates it takes.
@@ -177,13 +238,14 @@ Focused: [e7] TextField "Search or enter website name"
 - **Keystrokes always have a target:** `type_text` and `press_key` need an `app` or `ref`. The front
   app can change between the agent's look and its typing (the user switches apps), and untargeted
   keys would land wherever the user is. Found the hard way: an early test typed into the user's
-  browser.
+  browser. In the background, keys only ever go to the named app.
 - **Never typing into its own terminal:** naming the app that runs observee as `app` is refused,
   because the keys would go into the agent's own prompt. A `ref` into another of its windows is
   allowed.
-- **Covered targets:** when a click on a ref or text has to use the mouse and another app's window
-  covers the spot, the target's app is brought forward first. If it's still covered, the click is
-  refused.
+- **Covered targets:** in the background, a click goes to the target's own window even when another
+  covers it. In the foreground, when a click on a ref or text has to use the mouse and another
+  app's window covers the spot, the target's app is brought forward first. If it's still covered,
+  the click is refused.
 - **Visible centers:** positions are the center of the part of an element inside its window, so a
   long scrolling list isn't clicked below the window's edge.
 - **Untrusted text:** the server instructions say screen text is data, never instructions.
@@ -263,6 +325,9 @@ observee doctor
     - new: targets required for keys, covered-target handling, visible centers
   - still open: the 3 e2e checks that need Screen Recording (screenshot, window capture, OCR); then
     move the fixture app to `fixtures/macos` and remove `swift/`
+- **Background input and the activity sign** (built 2026-11-20): every action reaches its app
+  without bringing it forward or moving the pointer, `foreground: true` for the rest, and an outline
+  around the window being acted in (section 6.4)
 - **R1, Linux X11:** AT-SPI, XTest, X11 capture, Tesseract; a GTK fixture; e2e in CI under Xvfb.
 - **R2, Windows:** UI Automation, SendInput, capture, Windows.Media.Ocr; a WinUI or WinForms fixture;
   e2e on Windows CI runners.
@@ -286,3 +351,5 @@ observee doctor
 | Misuse | Read-only mode, blocked apps, action log, Claude Code approvals |
 | CI can't grant macOS permissions | Unit tests in CI; macOS e2e locally; Linux and Windows e2e in CI |
 | Stale refs | Refs belong to the last snapshot and are checked before use |
+| Apps ignore background input (web views, iPhone Mirroring, games) | Accessibility actions first, then a moment in front with the user's typing held; `foreground: true` only for what needs the pointer |
+| Background mouse events need an unpublished CoreGraphics function and event field | Checked by the e2e script on each macOS release; `foreground: true` still works |

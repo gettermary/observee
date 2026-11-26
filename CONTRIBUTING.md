@@ -1,7 +1,7 @@
 # Contributing to observee
 
-Thanks for helping. Bug reports, platform work (Linux and Windows are in progress) and fixes are all
-welcome.
+Thanks for helping. Bug reports, fixes and platform work are all welcome. The Linux and Windows
+backends haven't been started, so they're open for the taking.
 
 ## Before you start
 

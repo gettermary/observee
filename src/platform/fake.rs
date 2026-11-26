@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use super::{AppRef, Check, MouseButton, OcrText, Platform, ScrollDirection, WindowInfo};
+use super::{AppRef, Check, MouseButton, OcrText, Platform, ScrollDirection, UiAction, WindowInfo};
 use crate::frame::Frame;
 use crate::geometry::{DEFAULT_MAX_EDGE, Point, Rect, Screen};
 use crate::keys::Combo;
@@ -30,11 +30,27 @@ pub struct Node {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Press(Id),
+    Focus(Id),
     Click(Point, MouseButton, u32),
     Type(String),
     Key(Combo),
     Scroll(Point, ScrollDirection, u32),
     Activate(i32),
+    /// Background input: to a window (by id) or an app (by pid), never the real pointer.
+    ClickIn(u64, Point, MouseButton, u32),
+    ScrollIn(u64, Point, ScrollDirection, u32),
+    DragIn(u64, Point, Point),
+    TypeIn(i32, String),
+    KeyIn(i32, Combo),
+    Menu(String),
+    Insert(Id, String),
+    SetValue(Id, String),
+    Perform(Id, UiAction),
+    Open {
+        background: bool,
+    },
+    /// The app was brought forward for a moment, then the front app put back.
+    Front(i32),
 }
 
 pub struct Fake {
@@ -44,6 +60,16 @@ pub struct Fake {
     pub windows: Vec<WindowInfo>,
     pub ocr: Vec<OcrText>,
     pub screen_allowed: bool,
+    /// Whether this "OS" can act in the background.
+    pub background: bool,
+    /// Whether inserting text through the accessibility API works (web pages ignore it).
+    pub inserts: bool,
+    pub hidden_windows: bool,
+    /// Labels of the activity sign, in order.
+    pub signs: RefCell<Vec<String>>,
+    /// The selected characters of one element: (element, start, length).
+    pub selection: RefCell<Option<(Id, usize, usize)>>,
+    pub clipboard: RefCell<Option<String>>,
 }
 
 pub const APP_PID: i32 = 42;
@@ -114,6 +140,12 @@ pub fn fixture() -> Fake {
             OcrText { line: "Sign in with Apple".into(), frame: Rect::new(400.0, 440.0, 160.0, 20.0) },
         ],
         screen_allowed: true,
+        background: true,
+        inserts: true,
+        hidden_windows: false,
+        signs: RefCell::new(Vec::new()),
+        selection: RefCell::new(None),
+        clipboard: RefCell::new(None),
     }
 }
 
@@ -136,6 +168,18 @@ impl Fake {
 
     pub fn events(&self) -> Vec<Event> {
         self.events.borrow().clone()
+    }
+
+    pub fn set_kind(&self, id: Id, kind: &'static str) {
+        self.nodes.borrow_mut()[id].kind = kind;
+    }
+
+    pub fn value(&self, id: Id) -> Option<String> {
+        self.nodes.borrow()[id].value.clone()
+    }
+
+    fn record(&self, event: Event) {
+        self.events.borrow_mut().push(event);
     }
 }
 
@@ -187,7 +231,7 @@ impl Platform for Fake {
     }
 
     fn running_apps(&self) -> Vec<AppRef> {
-        Vec::new()
+        vec![self.app()]
     }
 
     fn app_identity(&self, pid: i32) -> (Option<String>, Option<String>) {
@@ -210,7 +254,23 @@ impl Platform for Fake {
     }
 
     fn open(&self, _app: Option<&str>, _url: Option<&str>) -> Result<()> {
+        self.record(Event::Open { background: false });
         Ok(())
+    }
+
+    fn with_app_in_front<R>(&self, app: &AppRef, action: impl FnOnce() -> R) -> Result<(R, Option<AppRef>)> {
+        let previous = Some(self.frontmost.borrow().clone()).filter(|front| front.pid != app.pid);
+        self.record(Event::Front(app.pid));
+        Ok((action(), previous))
+    }
+
+    fn open_in_background(&self, _app: Option<&str>, _url: Option<&str>) -> Result<()> {
+        self.record(Event::Open { background: true });
+        Ok(())
+    }
+
+    fn has_hidden_windows(&self, _pid: i32) -> bool {
+        self.hidden_windows
     }
 
     fn capture_screen(&self, rect: Rect) -> Result<Frame> {
@@ -303,6 +363,83 @@ impl Platform for Fake {
         for (index, node) in self.nodes.borrow_mut().iter_mut().enumerate() {
             node.focused = index == *element;
         }
+        self.record(Event::Focus(*element));
+        true
+    }
+
+    fn ui_element_in_app_at(&self, pid: i32, point: Point) -> Option<Id> {
+        (pid == APP_PID).then(|| self.ui_element_at(point).map(|(id, _)| id)).flatten()
+    }
+
+    fn ui_parent(&self, element: &Id) -> Option<Id> {
+        self.nodes.borrow().iter().position(|node| node.children.contains(element))
+    }
+
+    fn ui_window(&self, _element: &Id) -> Option<Id> {
+        Some(0)
+    }
+
+    fn ui_value(&self, element: &Id) -> Option<String> {
+        let nodes = self.nodes.borrow();
+        let node = nodes.get(*element)?;
+        if node.secure { None } else { Some(node.value.clone().unwrap_or_default()) }
+    }
+
+    /// Replaces the selection if there is one, otherwise adds to the end.
+    fn ui_insert_text(&self, element: &Id, text: &str) -> bool {
+        self.record(Event::Insert(*element, text.into()));
+        if self.inserts {
+            let mut nodes = self.nodes.borrow_mut();
+            let node = &mut nodes[*element];
+            let old: Vec<char> = node.value.clone().unwrap_or_default().chars().collect();
+            let (start, length) = match self.selection.take() {
+                Some((id, start, length)) if id == *element => (start, length),
+                _ => (old.len(), 0),
+            };
+            let new: String = old[..start]
+                .iter()
+                .chain(text.chars().collect::<Vec<_>>().iter())
+                .chain(&old[start + length..])
+                .collect();
+            node.value = Some(new);
+        }
+        true
+    }
+
+    fn ui_selection(&self, element: &Id) -> Option<(usize, usize)> {
+        match *self.selection.borrow() {
+            Some((id, start, length)) if id == *element => Some((start, length)),
+            _ => Some((0, 0)),
+        }
+    }
+
+    fn ui_select(&self, element: &Id, start: usize, length: usize) -> bool {
+        *self.selection.borrow_mut() = Some((*element, start, length));
+        true
+    }
+
+    fn ui_selected_text(&self, element: &Id) -> Option<String> {
+        let (start, length) = self.ui_selection(element)?;
+        Some(self.ui_value(element)?.chars().skip(start).take(length).collect())
+    }
+
+    fn clipboard_text(&self) -> Option<String> {
+        self.clipboard.borrow().clone()
+    }
+
+    fn set_clipboard_text(&self, text: &str) -> bool {
+        *self.clipboard.borrow_mut() = Some(text.into());
+        true
+    }
+
+    fn ui_set_value(&self, element: &Id, value: &str) -> bool {
+        self.record(Event::SetValue(*element, value.into()));
+        self.nodes.borrow_mut()[*element].value = Some(value.into());
+        true
+    }
+
+    fn ui_perform(&self, element: &Id, action: UiAction) -> bool {
+        self.record(Event::Perform(*element, action));
         true
     }
 
@@ -335,5 +472,54 @@ impl Platform for Fake {
     fn press_key(&self, combo: &Combo) -> Result<()> {
         self.events.borrow_mut().push(Event::Key(combo.clone()));
         Ok(())
+    }
+
+    fn background_input(&self) -> bool {
+        self.background
+    }
+
+    fn click_in(&self, window: &WindowInfo, at: Point, button: MouseButton, count: u32) {
+        self.record(Event::ClickIn(window.id, at, button, count));
+    }
+
+    fn scroll_in(&self, window: &WindowInfo, at: Point, direction: ScrollDirection, steps: u32) {
+        self.record(Event::ScrollIn(window.id, at, direction, steps));
+    }
+
+    fn drag_in(&self, window: &WindowInfo, from: Point, to: Point) {
+        self.record(Event::DragIn(window.id, from, to));
+    }
+
+    /// Keys reach the focused element, like a real app's.
+    fn type_text_in(&self, pid: i32, text: &str) {
+        self.record(Event::TypeIn(pid, text.into()));
+        if pid == APP_PID {
+            if let Some(node) = self.nodes.borrow_mut().iter_mut().find(|node| node.focused) {
+                node.value = Some(node.value.clone().unwrap_or_default() + text);
+            }
+        }
+    }
+
+    fn press_key_in(&self, pid: i32, combo: &Combo) -> Result<()> {
+        self.record(Event::KeyIn(pid, combo.clone()));
+        Ok(())
+    }
+
+    /// The fixture's menus have ⌘A (Edit → Select All) and ⌘S (File → Save).
+    fn press_menu_shortcut(&self, _app: &AppRef, combo: &Combo) -> Option<String> {
+        if !combo.modifiers.command || combo.modifiers.shift {
+            return None;
+        }
+        let path = match combo.key {
+            "a" => "Edit → Select All",
+            "s" => "File → Save",
+            _ => return None,
+        };
+        self.record(Event::Menu(path.into()));
+        Some(path.into())
+    }
+
+    fn show_activity(&self, _area: Rect, label: &str) {
+        self.signs.borrow_mut().push(label.into());
     }
 }

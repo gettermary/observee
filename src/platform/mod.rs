@@ -23,6 +23,14 @@ pub fn current() -> Current {
     Current::new()
 }
 
+/// The process that draws the activity sign: `observee overlay`, started by observee itself.
+pub fn run_overlay() -> i32 {
+    #[cfg(target_os = "macos")]
+    return macos::run_overlay();
+    #[cfg(not(target_os = "macos"))]
+    0
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppRef {
     pub pid: i32,
@@ -52,6 +60,17 @@ pub enum ScrollDirection {
     Down,
     Left,
     Right,
+}
+
+/// Accessibility actions besides pressing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiAction {
+    /// Open the element's context menu, like a right click.
+    ShowMenu,
+    /// Scroll its containers until the element is in view.
+    ScrollToVisible,
+    /// Act like Return in a text field: its default action, e.g. search or submit.
+    Confirm,
 }
 
 /// Text read from pixels. `frame` is in global screen points.
@@ -129,6 +148,47 @@ pub trait Platform {
     fn ui_focus(&self, element: &Self::Element) -> bool;
     /// The element under a point, and the process it belongs to.
     fn ui_element_at(&self, point: Point) -> Option<(Self::Element, Option<i32>)>;
+    /// The app's own element at a point, even where another app's window covers it.
+    fn ui_element_in_app_at(&self, _pid: i32, _point: Point) -> Option<Self::Element> {
+        None
+    }
+    fn ui_parent(&self, _element: &Self::Element) -> Option<Self::Element> {
+        None
+    }
+    /// The window an element is in.
+    fn ui_window(&self, _element: &Self::Element) -> Option<Self::Element> {
+        None
+    }
+    /// The whole current value, for checking that typing arrived. None for secure fields.
+    fn ui_value(&self, _element: &Self::Element) -> Option<String> {
+        None
+    }
+    /// Inserts text at the element's caret, replacing its selection, without keystrokes.
+    fn ui_insert_text(&self, _element: &Self::Element, _text: &str) -> bool {
+        false
+    }
+    fn ui_set_value(&self, _element: &Self::Element, _value: &str) -> bool {
+        false
+    }
+    fn ui_perform(&self, _element: &Self::Element, _action: UiAction) -> bool {
+        false
+    }
+    /// The selection in a text element as (start, length), counted in UTF-16 units.
+    fn ui_selection(&self, _element: &Self::Element) -> Option<(usize, usize)> {
+        None
+    }
+    fn ui_select(&self, _element: &Self::Element, _start: usize, _length: usize) -> bool {
+        false
+    }
+    fn ui_selected_text(&self, _element: &Self::Element) -> Option<String> {
+        None
+    }
+    fn clipboard_text(&self) -> Option<String> {
+        None
+    }
+    fn set_clipboard_text(&self, _text: &str) -> bool {
+        false
+    }
 
     // Input
     fn mouse_location(&self) -> Point;
@@ -138,6 +198,49 @@ pub trait Platform {
     fn scroll(&self, at: Point, direction: ScrollDirection, steps: u32);
     fn type_text(&self, text: &str);
     fn press_key(&self, combo: &Combo) -> Result<()>;
+
+    // Background input: events that reach one app without bringing it forward or moving the
+    // pointer, so the user keeps their mouse and keyboard. The `_in` methods are only called when
+    // `background_input` is true.
+    fn background_input(&self) -> bool {
+        false
+    }
+    /// Mouse events sent only to this window's app. Web views ignore them; native views don't.
+    fn click_in(&self, _window: &WindowInfo, _at: Point, _button: MouseButton, _count: u32) {}
+    fn scroll_in(&self, _window: &WindowInfo, _at: Point, _direction: ScrollDirection, _steps: u32) {}
+    fn drag_in(&self, _window: &WindowInfo, _from: Point, _to: Point) {}
+    fn move_mouse_in(&self, _window: &WindowInfo, _to: Point) {}
+    /// Keys sent only to this app. Its focused window's focused element gets them.
+    fn type_text_in(&self, _pid: i32, _text: &str) {}
+    fn press_key_in(&self, _pid: i32, _combo: &Combo) -> Result<()> {
+        fail("Background keys aren't supported here.")
+    }
+    /// Presses the app's menu item for this shortcut, the way the shortcut would. Returns the
+    /// item's menu path, e.g. "Edit → Select All". Menus only take shortcuts in the front app, so
+    /// this is how shortcuts reach a background app.
+    fn press_menu_shortcut(&self, _app: &AppRef, _combo: &Combo) -> Option<String> {
+        None
+    }
+    /// Brings the app forward for one action, then puts back the app that was in front. For apps
+    /// that take input only in front: the pointer never moves, and keys the user types meanwhile
+    /// are held and then given to their own app. Returns the action's result and the app put back.
+    fn with_app_in_front<R>(&self, app: &AppRef, action: impl FnOnce() -> R) -> Result<(R, Option<AppRef>)> {
+        self.activate(app)?;
+        Ok((action(), None))
+    }
+    /// Opens an app or URL without bringing it forward.
+    fn open_in_background(&self, app: Option<&str>, url: Option<&str>) -> Result<()> {
+        self.open(app, url)
+    }
+    /// Whether the app has windows that can't be seen or read now: minimized, hidden, or on
+    /// another Space (for example behind a full-screen app).
+    fn has_hidden_windows(&self, _pid: i32) -> bool {
+        false
+    }
+
+    /// Shows the user where observee is working: an outline around `area` with a short label.
+    /// It fades out by itself, and isn't in screenshots.
+    fn show_activity(&self, _area: Rect, _label: &str) {}
 }
 
 /// Exact name first, then a prefix, then anywhere in the name, ignoring case.

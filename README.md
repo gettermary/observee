@@ -10,8 +10,8 @@ and the roadmap.
 | Platform | Status |
 |---|---|
 | macOS | Works: every tool |
-| Linux (X11, then Wayland) | In progress |
-| Windows | In progress |
+| Linux (X11, then Wayland) | Next: not started yet |
+| Windows | Planned |
 | Android, iOS Simulator | Planned |
 | Remote machines | Works anywhere observee runs: `ssh host observee mcp` |
 
@@ -38,6 +38,39 @@ observee itself:
 
 Turn both on for your terminal, then quit and reopen it. `observee doctor` checks everything.
 
+## Works in the background
+
+You keep your mouse and keyboard. observee acts in the app the agent names without bringing it
+forward or moving your pointer, so you can keep working in another app while the agent works in
+its own.
+
+| Action | How it reaches a background app |
+|---|---|
+| Click | Buttons, links, checkboxes and clickable parts of web pages are pressed through the accessibility API. Other spots in native apps get mouse events sent to that window only. |
+| Type | Keys go straight to the app when the target field has its focus; otherwise the text goes into the field directly. Either way the field is checked afterwards. |
+| Shortcuts | `mod+a`, `mod+s` and the like choose the app's menu item for them. Other keys go to the app. |
+| Scroll | Native apps get scroll events sent to that window. Web pages scroll an element into view. |
+| Look | `read_ui` reads any app, and `screenshot app=…` captures its window even behind others. |
+
+**The sign:** while observee works, a purple outline with a small "observee · clicking" label
+surrounds the window it's acting in. Clicks pass through it and it fades a few seconds after the
+last action. It's never in screenshots.
+
+**Apps that only listen in front:** some apps ignore clicks on a background window: iPhone
+Mirroring, and web pages where a field is clicked or nothing can be pressed. For those, observee
+brings the app forward for a moment, sends the click or keys to its window, and puts your app back,
+still without touching your pointer. Anything you type in that moment is held and then delivered to
+your app, so nothing is lost or typed into the wrong place. iPhone Mirroring's clicks always work this way
+(its keys reach it in the background); add other apps to `"frontApps"` in
+`~/.config/observee/config.json`, and the agent can ask for it on any action with
+`bring_forward: true`.
+
+**The real mouse:** only with `foreground: true`, for things that truly need the pointer: drags
+between apps, hover effects, games. A window on another Space (for example behind a full-screen
+app) can't be read at all, so keep the apps the agent uses on a display you can see. To always use
+the real mouse and keyboard, set `"background": false`; `"showActivity": false` turns the sign
+off.
+
 ## Tools
 
 | Tool | Does |
@@ -47,12 +80,15 @@ Turn both on for your terminal, then quit and reopen it. `observee doctor` check
 | `find_text` | Read text from pixels with on-device OCR, for apps `read_ui` can't read |
 | `wait_for` | Wait until text appears or disappears, e.g. after a build or a page load |
 | `list_windows` | Displays, the frontmost app, and visible windows with positions |
-| `click` | Click a `ref` (pressed directly, so your mouse stays put), visible `text`, or an `x, y` |
+| `click` | Click a `ref`, visible `text`, or an `x, y` |
 | `type_text` | Type into a `ref` or an `app`; `submit` presses Return |
 | `press_key` | Shortcuts in an `app`: `mod+t`, `enter`, `esc`, `mod+a delete` (`mod` is ⌘ on macOS, Ctrl elsewhere) |
 | `scroll` | Up, down, left or right at a `ref` or point |
 | `drag`, `move_mouse` | Drag between points, or hover |
-| `open` | Switch to or open an app, or open a URL |
+| `open` | Open an app or a URL, behind your windows |
+
+Every action works in the background; `bring_forward: true` brings the app forward for a moment
+without the pointer, and `foreground: true` uses the real mouse and keyboard.
 
 `read_ui` output looks like this. Refs go straight into `click`, `type_text` and `scroll`:
 
@@ -83,11 +119,13 @@ observee screenshot
 
 ## Safety
 
-- **Keystrokes need a target:** `type_text` and `press_key` need an `app` or `ref`, so keys never
-  land in whatever you happen to have in front. They're also never sent to the terminal running
-  the agent, where they'd end up in its own prompt.
-- **Covered targets:** when a click has to use the mouse and another app's window is in the way,
-  the target's app is brought forward first, so the click doesn't go to the wrong app.
+- **Keystrokes need a target:** `type_text` and `press_key` need an `app` or `ref`. In the
+  background, keys go only to that app; in the foreground they'd land in whatever is in front, so
+  the app is brought forward first. They're never sent to the terminal running the agent, where
+  they'd end up in its own prompt.
+- **Covered targets:** in the background a click reaches the target's own window even when another
+  covers it. In the foreground, the target's app is brought forward first, so the click doesn't go
+  to the wrong app.
 - **Blocked apps:** observee never reads, acts in or opens the apps in
   `~/.config/observee/config.json`, and blacks out their windows in screenshots. By default that's
   password managers and Keychain Access. `observee doctor` creates the file.
@@ -109,8 +147,9 @@ cargo clippy --all-targets
 scripts/e2e.sh           # every tool against a small test app on your real screen (macOS)
 ```
 
-`scripts/e2e.sh` opens a test window, clicks and types in it, and closes it, so don't use the mouse
-or keyboard while it runs. `swift/` holds the first, Swift-only macOS version. It's kept as a
+`scripts/e2e.sh` opens a test window behind the app you're in, works in it in the background
+(checking that your front app and pointer never change), then again in the foreground, and closes
+it. Don't use the mouse or keyboard while it runs. `swift/` holds the first, Swift-only macOS version. It's kept as a
 reference until the Rust version has fully replaced it, and its test app is used by the e2e script.
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the workflow and what CI checks.
