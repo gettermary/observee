@@ -177,11 +177,12 @@ pub fn usage() -> String {
             format!("  {:<13} {}", tool.name, parameters.join(" "))
         })
         .collect();
+    let exe = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "observee".into());
     format!(
         "observee {VERSION}: eyes and hands for AI agents on any computer.
 
 Usage:
-  observee mcp [--read-only]   Run as an MCP server over stdio (for Claude Code and others)
+  observee mcp [--read-only]   Run as an MCP server over stdio (for any MCP client)
   observee doctor              Check permissions and displays
   observee <tool> key=value…   Run one tool; images are saved and their path printed
 
@@ -195,10 +196,11 @@ Examples:
   observee type_text text=\"hello\" app=TextEdit submit=true
   observee press_key keys=\"mod+l\" app=Safari
 
-Add to Claude Code:
-  claude mcp add observee --scope user -- {} mcp",
+Add to your agent:
+  Claude Code   claude mcp add observee --scope user -- {exe} mcp
+  Codex         codex mcp add observee -- {exe} mcp
+  Others        command \"{exe}\", args [\"mcp\"] in the MCP config",
         tools.join("\n"),
-        std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_else(|_| "observee".into())
     )
 }
 

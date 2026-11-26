@@ -1,8 +1,8 @@
 # observee
 
-**Eyes and hands for AI agents on any computer.** With observee, Claude Code (or any MCP client) can
-look at the screen, read any app's interface, click, type, and check that its change worked. That
-includes native apps, not just the browser.
+**Eyes and hands for AI agents on any computer.** With observee, your AI agent (Claude Code, Codex,
+Cursor, or anything else that speaks MCP) can look at the screen, read any app's interface, click,
+type, and check that its change worked. That includes native apps, not just the browser.
 
 It's one small Rust binary with no runtime to install. See [DESIGN.md](DESIGN.md) for how it works
 and the roadmap.
@@ -17,35 +17,48 @@ and the roadmap.
 
 ## Install
 
-Download the latest release (macOS, Apple silicon and Intel) and add it to Claude Code for every
-project:
+Download the latest release (macOS, Apple silicon and Intel):
 
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL https://github.com/gettermary/observee/releases/latest/download/observee-macos-universal.tar.gz | tar -xz -C ~/.local/bin
-claude mcp add observee --scope user -- ~/.local/bin/observee mcp
+```
+
+Then add it to your agent:
+
+| Agent | Command |
+|---|---|
+| Claude Code | `claude mcp add observee --scope user -- ~/.local/bin/observee mcp` |
+| Codex | `codex mcp add observee -- ~/.local/bin/observee mcp` |
+| Gemini CLI | `gemini mcp add --scope user observee ~/.local/bin/observee mcp` |
+
+Anything else that speaks MCP (Cursor, Claude Desktop, Windsurf…) takes the usual config entry. Use
+the full path, since `~` isn't expanded there:
+
+```json
+{ "mcpServers": { "observee": { "command": "/Users/you/.local/bin/observee", "args": ["mcp"] } } }
 ```
 
 Or build it from source, which needs Rust (`curl https://sh.rustup.rs -sSf | sh`):
 
 ```sh
 git clone https://github.com/gettermary/observee && cd observee
-./install.sh               # builds it and adds it to Claude Code for every project
+./install.sh               # builds it, and adds it to Claude Code if that's installed
 ```
 
-Restart Claude Code, then ask something like *"look at my screen and tell me what's open"*.
+Restart your agent, then ask something like *"look at my screen and tell me what's open"*.
 
 ### Permissions (macOS)
 
-macOS gives these to **the app that runs Claude Code** (Terminal, iTerm, Ghostty, VS Code…), not to
-observee itself:
+macOS gives these to **the app that runs your agent** (Terminal, iTerm, Ghostty, VS Code, Cursor…),
+not to observee itself:
 
 | Permission | Needed for | Where |
 |---|---|---|
 | Accessibility | `read_ui`, `click`, `type_text`, `press_key`, `scroll`, `drag`, `move_mouse` | System Settings → Privacy & Security → Accessibility |
 | Screen Recording | `screenshot`, `find_text`, window titles | System Settings → Privacy & Security → Screen & System Audio Recording |
 
-Turn both on for your terminal, then quit and reopen it. `observee doctor` checks everything.
+Turn both on for that app, then quit and reopen it. `observee doctor` checks everything.
 
 ## Works in the background
 
@@ -142,8 +155,8 @@ observee screenshot
   tools that look.
 - **Action log:** every action is written to `actions.jsonl` in the log folder
   (`~/Library/Logs/observee/` on macOS). Typed text is logged as a length only.
-- **Approval:** Claude Code asks before each tool call unless you allow it. The looking tools are
-  marked read-only, so you can allow those and keep approval for actions.
+- **Approval:** agents like Claude Code and Codex ask before each tool call unless you allow it.
+  The looking tools are marked read-only, so you can allow those and keep approval for actions.
 - **Password fields:** never read.
 - **Untrusted text:** anything on screen can contain prompt injection, and the agent is told to
   treat it as data.
