@@ -17,7 +17,16 @@ and the roadmap.
 
 ## Install
 
-Requires Rust (`curl https://sh.rustup.rs -sSf | sh`).
+Download the latest release (macOS, Apple silicon and Intel) and add it to Claude Code for every
+project:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/gettermary/observee/releases/latest/download/observee-macos-universal.tar.gz | tar -xz -C ~/.local/bin
+claude mcp add observee --scope user -- ~/.local/bin/observee mcp
+```
+
+Or build it from source, which needs Rust (`curl https://sh.rustup.rs -sSf | sh`):
 
 ```sh
 git clone https://github.com/gettermary/observee && cd observee

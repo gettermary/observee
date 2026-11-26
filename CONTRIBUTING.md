@@ -32,6 +32,12 @@ CI runs `fmt`, `clippy` and `test` on macOS, Linux and Windows. A pull request n
 - Tools that act (click, type, press keys) must keep the safety rules in the README: keystrokes need
   a target, blocked apps stay blocked, typed text is never logged.
 
+## Releases (maintainers)
+
+Releases are built on a Mac, not in CI. Bump `version` in `Cargo.toml`, commit, then run
+`scripts/release.sh`: it checks, builds a universal macOS binary, tags `v<version>` and publishes
+the GitHub Release. `scripts/release.sh --dry-run` only builds `dist/`.
+
 ## Reporting a security issue
 
 Don't open a public issue for anything that lets observee act outside what the user allowed. Email
